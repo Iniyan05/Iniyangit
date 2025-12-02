@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import pendulum
+
+from airflow.models.dag import DAG
+from airflow.providers.google.cloud.operators.bigquery import (
+    BigQueryCreateEmptyDatasetOperator,
+    BigQueryInsertJobOperator,
+)
+from airflow.providers.google.cloud.transfers.gcs_to_bigquery import (
+    GCSToBigQueryOperator,
+)
+
+# Replace with your values
+PROJECT_ID = "your-gcp-project-id"
+GCS_BUCKET = "your-gcs-bucket-name"
+DATASET_NAME = "airflow_practice_dataset"
+TABLE_NAME = "user_data_raw"
+FILE_PATH = "data/sample.csv"
+
+# Basic DAG Definition
+with DAG(
+    dag_id="gcs_to_bq_pipeline",
+    start_date=pendulum.datetime(2023, 1, 1, tz="UTC"),
+    schedule=None,
+    catchup=False,
+    tags=["bq", "gcs"],
+) as dag:
+    # 1. Task: Create the BQ Dataset
+    create_dataset = BigQueryCreateEmptyDatasetOperator(
+        task_id="create_bq_dataset",
+        project_id=PROJECT_ID,
+        dataset_id=DATASET_NAME,
+    )
+
+    # 2. Task: Load CSV from GCS to BQ
+    load_gcs_to_bq = GCSToBigQueryOperator(
+        task_id="gcs_to_bq_load",
+        bucket=GCS_BUCKET,
+        source_objects=[FILE_PATH],
+        destination_project_dataset_table=f"{DATASET_NAME}.{TABLE_NAME}",
+        source_format="CSV",
+        skip_leading_rows=1, # Skip header row
+        autodetect=True,
+    )
+
+    # 3. Task: Run a simple BQ Transformation Query
+    transform_query = BigQueryInsertJobOperator(
+        task_id="simple_bq_transform",
+        configuration={
+            "query": {
+                "query": (
+                    f"SELECT COUNT(1) FROM `{DATASET_NAME}.{TABLE_NAME}` WHERE city = 'London'"
+                ),
+                "useLegacySql": False,
+                "destinationTable": { # Example: Store results in a new table
+                    "projectId": PROJECT_ID,
+                    "datasetId": DATASET_NAME,
+                    "tableId": "london_user_count",
+                },
+                "writeDisposition": "WRITE_TRUNCATE",
+            }
+        },
+    )
+
+    # Define the dependencies/pipeline flow
+    create_dataset >> load_gcs_to_bq >> transform_query
